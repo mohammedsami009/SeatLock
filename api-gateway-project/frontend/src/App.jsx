@@ -1,144 +1,148 @@
 import React, { useState, useEffect } from 'react';
 import './App.css';
 
+// ============================================================
+// GATEWAY_URL is the ONLY address the frontend knows about.
+// The frontend has NO knowledge of ports 5001, 5002, or 5003.
+// The reverse proxy inside the gateway handles routing.
+// ============================================================
+const GATEWAY_URL = 'http://localhost:5000';
+
 const SERVICES = [
   {
-    name: 'Gateway Service',
-    port: 5000,
-    baseUrl: 'http://localhost:5000',
+    name: 'Gateway',
+    tag: 'gateway',
     healthPath: '/',
     endpoints: [
-      { method: 'GET', path: '/', description: 'Gateway check info' }
+      { method: 'GET', path: '/', description: 'Gateway status check' }
     ]
   },
   {
     name: 'Auth Service',
-    port: 5001,
-    baseUrl: 'http://localhost:5001',
-    healthPath: '/health',
+    tag: 'auth',
+    // Health check is now proxied through the gateway: /auth/health → :5001/health
+    healthPath: '/auth/health',
     endpoints: [
-      { method: 'POST', path: '/register', description: 'Register mock user', defaultBody: '{\n  "email": "dev@example.com",\n  "password": "securepassword123",\n  "name": "Dev User"\n}' },
-      { method: 'POST', path: '/login', description: 'Authenticate mock user', defaultBody: '{\n  "email": "dev@example.com",\n  "password": "securepassword123"\n}' },
-      { method: 'GET', path: '/health', description: 'Health check status' }
+      {
+        method: 'POST',
+        path: '/auth/register',
+        description: 'Register a new user',
+        defaultBody: '{\n  "email": "dev@example.com",\n  "password": "securepassword123",\n  "name": "Dev User"\n}'
+      },
+      {
+        method: 'POST',
+        path: '/auth/login',
+        description: 'Authenticate user credentials',
+        defaultBody: '{\n  "email": "dev@example.com",\n  "password": "securepassword123"\n}'
+      },
+      { method: 'GET', path: '/auth/health', description: 'Auth service health' }
     ]
   },
   {
     name: 'User Service',
-    port: 5002,
-    baseUrl: 'http://localhost:5002',
-    healthPath: '/health',
+    tag: 'user',
+    // Health check is now proxied through the gateway: /users/health → :5002/health
+    healthPath: '/users/health',
     endpoints: [
-      { method: 'GET', path: '/users', description: 'Get all dummy users' },
-      { method: 'GET', path: '/users/1', description: 'Get dummy user by ID' },
-      { method: 'GET', path: '/health', description: 'Health check status' }
+      { method: 'GET', path: '/users', description: 'Get all users' },
+      { method: 'GET', path: '/users/1', description: 'Get user by ID' },
+      { method: 'GET', path: '/users/health', description: 'User service health' }
     ]
   },
   {
     name: 'Product Service',
-    port: 5003,
-    baseUrl: 'http://localhost:5003',
-    healthPath: '/health',
+    tag: 'product',
+    // Health check is now proxied through the gateway: /products/health → :5003/health
+    healthPath: '/products/health',
     endpoints: [
-      { method: 'GET', path: '/products', description: 'Get all dummy products' },
-      { method: 'GET', path: '/products/101', description: 'Get dummy product by ID' },
-      { method: 'GET', path: '/health', description: 'Health check status' }
+      { method: 'GET', path: '/products', description: 'Get all products' },
+      { method: 'GET', path: '/products/101', description: 'Get product by ID' },
+      { method: 'GET', path: '/products/health', description: 'Product service health' }
     ]
   }
 ];
 
 function App() {
-  const [healthStatus, setHealthStatus] = useState({
-    5000: 'checking',
-    5001: 'checking',
-    5002: 'checking',
-    5003: 'checking'
-  });
-  
+  const [healthStatus, setHealthStatus] = useState(
+    Object.fromEntries(SERVICES.map(s => [s.tag, 'checking']))
+  );
   const [testing, setTesting] = useState(false);
   const [requestMethod, setRequestMethod] = useState('GET');
-  const [requestUrl, setRequestUrl] = useState('http://localhost:5000/');
+  const [requestUrl, setRequestUrl] = useState(`${GATEWAY_URL}/`);
   const [requestBody, setRequestBody] = useState('');
   const [responseInfo, setResponseInfo] = useState({
     status: null,
     time: null,
-    body: '// Response output will be shown here.\n// Select an endpoint or type a URL and click Send Request.'
+    body: '// Response output will appear here.\n// Click any route below or type a URL and hit Send Request.\n// All traffic routes through http://localhost:5000'
   });
 
   const checkHealth = async () => {
-    const updatedStatus = { ...healthStatus };
-    
+    const next = {};
     await Promise.all(
       SERVICES.map(async (service) => {
         try {
-          const res = await fetch(`${service.baseUrl}${service.healthPath}`, {
+          // All health pings go through the gateway — not the service directly
+          const res = await fetch(`${GATEWAY_URL}${service.healthPath}`, {
             method: 'GET',
-            headers: { 'Accept': 'application/json' },
-            mode: 'cors'
+            headers: { 'Accept': 'application/json' }
           });
-          if (res.ok) {
-            updatedStatus[service.port] = 'online';
-          } else {
-            updatedStatus[service.port] = 'offline';
-          }
-        } catch (err) {
-          updatedStatus[service.port] = 'offline';
+          next[service.tag] = res.ok ? 'online' : 'offline';
+        } catch {
+          next[service.tag] = 'offline';
         }
       })
     );
-
-    setHealthStatus(updatedStatus);
+    setHealthStatus(next);
   };
 
   useEffect(() => {
     checkHealth();
   }, []);
 
-  const handleSelectEndpoint = (service, endpoint) => {
+  const handleSelectEndpoint = (endpoint) => {
     setRequestMethod(endpoint.method);
-    setRequestUrl(`${service.baseUrl}${endpoint.path}`);
-    if (endpoint.method === 'POST') {
-      setRequestBody(endpoint.defaultBody || '{}');
-    } else {
-      setRequestBody('');
-    }
+    setRequestUrl(`${GATEWAY_URL}${endpoint.path}`);
+    setRequestBody(endpoint.defaultBody || '');
   };
 
   const handleSendRequest = async (e) => {
     e.preventDefault();
     setTesting(true);
     const startTime = Date.now();
-    
+
     try {
       const options = {
         method: requestMethod,
-        headers: {
-          'Content-Type': 'application/json'
-        }
+        headers: { 'Content-Type': 'application/json' }
       };
-
-      if (requestMethod === 'POST' && requestBody) {
+      if (['POST', 'PUT', 'PATCH'].includes(requestMethod) && requestBody) {
         options.body = requestBody;
       }
 
       const res = await fetch(requestUrl, options);
       const data = await res.json();
-      const responseTime = Date.now() - startTime;
-      
+      const elapsed = Date.now() - startTime;
+
       setResponseInfo({
         status: `${res.status} ${res.statusText}`,
-        time: `${responseTime}ms`,
+        isOk: res.ok,
+        time: `${elapsed}ms`,
         body: JSON.stringify(data, null, 2)
       });
     } catch (err) {
-      const responseTime = Date.now() - startTime;
+      const elapsed = Date.now() - startTime;
       setResponseInfo({
-        status: 'Error',
-        time: `${responseTime}ms`,
-        body: JSON.stringify({ error: err.message, note: 'Failed to fetch. Make sure the target microservice is running locally and CORS is enabled.' }, null, 2)
+        status: 'Network Error',
+        isOk: false,
+        time: `${elapsed}ms`,
+        body: JSON.stringify({
+          error: err.message,
+          note: 'Could not reach the gateway. Make sure it is running on port 5000.'
+        }, null, 2)
       });
     } finally {
       setTesting(false);
-      checkHealth(); // Refresh health statuses
+      checkHealth();
     }
   };
 
@@ -147,7 +151,7 @@ function App() {
       <header className="header">
         <div className="logo-section">
           <h1>DevStack API Gateway</h1>
-          <p>Phase 1: Architecture Dashboard & Microservices Console</p>
+          <p>Phase 2: Reverse Proxy — All traffic routes through <code style={{ color: 'var(--color-accent)' }}>localhost:5000</code></p>
         </div>
         <div className="global-actions">
           <button className="btn btn-secondary" onClick={checkHealth}>
@@ -159,29 +163,29 @@ function App() {
       {/* Microservices Grid */}
       <section className="services-grid">
         {SERVICES.map((service) => (
-          <div className="service-card" key={service.port}>
+          <div className="service-card" key={service.tag}>
             <div className="card-header">
               <h3>{service.name}</h3>
-              <span className="port-badge">:{service.port}</span>
+              <span className="port-badge">:5000/{service.tag !== 'gateway' ? service.tag : ''}</span>
             </div>
-            
+
             <div className="status-indicator">
-              <span className={`status-dot ${healthStatus[service.port]}`}></span>
+              <span className={`status-dot ${healthStatus[service.tag]}`}></span>
               <span style={{ textTransform: 'capitalize' }}>
-                Status: {healthStatus[service.port]}
+                Status: {healthStatus[service.tag]}
               </span>
             </div>
 
             <div className="endpoint-list">
               <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
-                Available Routes:
+                Gateway Routes:
               </span>
               {service.endpoints.map((endpoint, idx) => (
-                <div 
-                  className="endpoint-item" 
+                <div
+                  className="endpoint-item"
                   key={idx}
-                  onClick={() => handleSelectEndpoint(service, endpoint)}
-                  title="Click to test endpoint"
+                  onClick={() => handleSelectEndpoint(endpoint)}
+                  title="Click to load into sandbox"
                 >
                   <span className={`method ${endpoint.method.toLowerCase()}`}>
                     {endpoint.method}
@@ -194,17 +198,21 @@ function App() {
         ))}
       </section>
 
-      {/* Interactive API Tester */}
+      {/* Interactive API Sandbox */}
       <section className="tester-section">
         <h2>Interactive API Sandbox</h2>
+        <p style={{ marginTop: '-1rem', color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
+          All requests are sent exclusively to <code style={{ color: 'var(--color-accent)' }}>http://localhost:5000</code>.
+          The gateway transparently forwards them to the correct microservice.
+        </p>
         <div className="tester-grid">
-          
+
           {/* Request Composer */}
           <form onSubmit={handleSendRequest} className="request-composer">
             <div className="form-group">
               <label>Request Endpoint</label>
               <div className="url-input-container">
-                <select 
+                <select
                   className="method-select"
                   value={requestMethod}
                   onChange={(e) => setRequestMethod(e.target.value)}
@@ -212,21 +220,21 @@ function App() {
                   <option value="GET">GET</option>
                   <option value="POST">POST</option>
                 </select>
-                <input 
-                  type="text" 
-                  className="url-input" 
+                <input
+                  type="text"
+                  className="url-input"
                   value={requestUrl}
                   onChange={(e) => setRequestUrl(e.target.value)}
-                  placeholder="http://localhost:5000/"
+                  placeholder="http://localhost:5000/..."
                   required
                 />
               </div>
             </div>
 
-            {requestMethod === 'POST' && (
+            {['POST', 'PUT', 'PATCH'].includes(requestMethod) && (
               <div className="form-group" style={{ marginTop: '1rem' }}>
                 <label>JSON Request Body</label>
-                <textarea 
+                <textarea
                   className="body-input"
                   value={requestBody}
                   onChange={(e) => setRequestBody(e.target.value)}
@@ -235,13 +243,13 @@ function App() {
               </div>
             )}
 
-            <button 
-              type="submit" 
-              className="btn btn-primary" 
+            <button
+              type="submit"
+              className="btn btn-primary"
               style={{ marginTop: '1.5rem', width: '100%', padding: '0.8rem' }}
               disabled={testing}
             >
-              {testing ? 'Sending Request...' : '🚀 Send Request'}
+              {testing ? 'Forwarding via Gateway...' : '🚀 Send Request'}
             </button>
           </form>
 
@@ -251,13 +259,13 @@ function App() {
               <span className="response-title">Console Output</span>
               <div style={{ display: 'flex', gap: '0.8rem' }}>
                 {responseInfo.status && (
-                  <span className={`status-badge ${responseInfo.status.startsWith('2') ? 'success' : 'error'}`}>
-                    Status: {responseInfo.status}
+                  <span className={`status-badge ${responseInfo.isOk ? 'success' : 'error'}`}>
+                    {responseInfo.status}
                   </span>
                 )}
                 {responseInfo.time && (
-                  <span className="status-badge" style={{ backgroundColor: 'rgba(255,255,255,0.05)', color: 'var(--text-secondary)' }}>
-                    Time: {responseInfo.time}
+                  <span className="status-badge" style={{ background: 'rgba(255,255,255,0.05)', color: 'var(--text-secondary)' }}>
+                    {responseInfo.time}
                   </span>
                 )}
               </div>
@@ -271,7 +279,7 @@ function App() {
       </section>
 
       <footer className="footer">
-        <p>API Gateway Workspace Project • Running <code>Vite + React</code> on Port 3000</p>
+        <p>API Gateway Project • Phase 2: Reverse Proxy • <code>Vite + React</code> on Port 3000</p>
       </footer>
     </div>
   );
