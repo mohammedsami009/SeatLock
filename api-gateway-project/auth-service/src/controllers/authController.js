@@ -1,3 +1,6 @@
+import jwt from 'jsonwebtoken';
+import { config } from '../config/index.js';
+
 // POST /register
 export const register = async (req, res, next) => {
   try {
@@ -37,14 +40,23 @@ export const login = async (req, res, next) => {
       });
     }
 
+    const user = {
+      id: 'dummy-user-id-12345',
+      email,
+      role: 'user' // Added role for demonstration
+    };
+
+    const token = jwt.sign(
+      { userId: user.id, email: user.email, role: user.role },
+      config.jwtSecret,
+      { expiresIn: '1h' }
+    );
+
     res.status(200).json({
       success: true,
-      message: 'Login successful (Dummy Response)',
-      token: 'dummy-jwt-token-xyz789',
-      user: {
-        id: 'dummy-user-id-12345',
-        email
-      }
+      message: 'Login successful',
+      token,
+      user
     });
   } catch (error) {
     next(error);

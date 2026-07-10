@@ -8,9 +8,14 @@ const __dirname = path.dirname(__filename);
 // Load env variables
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
+if (!process.env.JWT_SECRET) {
+  throw new Error('JWT_SECRET must be defined in the environment variables');
+}
+
 export const config = {
   port: process.env.PORT || 5000,
   nodeEnv: process.env.NODE_ENV || 'development',
+  jwtSecret: process.env.JWT_SECRET,
 
   // Single-instance services
   authServiceUrl: process.env.AUTH_SERVICE_URL || 'http://localhost:5001',

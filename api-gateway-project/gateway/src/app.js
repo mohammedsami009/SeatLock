@@ -4,11 +4,16 @@ import { proxyMiddleware } from './proxy/proxyService.js';
 import gatewayRoutes from './routes/gatewayRoutes.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
+import { authMiddleware } from './middleware/authMiddleware.js';
+
 const app = express();
 
 // Standard middlewares
 app.use(cors());
 app.use(express.json());
+
+// JWT Authentication Middleware
+app.use(authMiddleware);
 
 // Custom Reverse Proxy Middleware
 app.use(proxyMiddleware);

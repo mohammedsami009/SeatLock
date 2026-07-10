@@ -70,6 +70,7 @@ function App() {
   const [requestMethod, setRequestMethod] = useState('GET');
   const [requestUrl, setRequestUrl] = useState(`${GATEWAY_URL}/`);
   const [requestBody, setRequestBody] = useState('');
+  const [authToken, setAuthToken] = useState('');
   const [responseInfo, setResponseInfo] = useState({
     status: null,
     time: null,
@@ -115,6 +116,9 @@ function App() {
         method: requestMethod,
         headers: { 'Content-Type': 'application/json' }
       };
+      if (authToken) {
+        options.headers['Authorization'] = `Bearer ${authToken}`;
+      }
       if (['POST', 'PUT', 'PATCH'].includes(requestMethod) && requestBody) {
         options.body = requestBody;
       }
@@ -229,6 +233,18 @@ function App() {
                   required
                 />
               </div>
+            </div>
+
+            <div className="form-group" style={{ marginTop: '1rem' }}>
+              <label>Authorization Token (JWT)</label>
+              <input
+                type="text"
+                className="url-input"
+                style={{ width: '100%', padding: '0.8rem', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--bg-secondary)', color: 'var(--text-primary)', boxSizing: 'border-box', marginTop: '0.5rem' }}
+                value={authToken}
+                onChange={(e) => setAuthToken(e.target.value)}
+                placeholder="Paste token here for protected routes..."
+              />
             </div>
 
             {['POST', 'PUT', 'PATCH'].includes(requestMethod) && (

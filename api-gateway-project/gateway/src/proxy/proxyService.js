@@ -152,11 +152,16 @@ const printLog = ({
   targetUrl,
   responseStatus,
   executionTime,
-  isLoadBalanced
+  isLoadBalanced,
+  user
 }) => {
   console.log('\n┌─ Incoming Request ───────────────────────────────');
   console.log(`│  Method          : ${method}`);
   console.log(`│  Original URL    : ${originalUrl}`);
+  
+  if (user) {
+    console.log(`│  User            : ${user.email || user.userId} (${user.role || 'user'})`);
+  }
 
   if (isLoadBalanced) {
     // Show the selected instance prominently for load-balanced routes
@@ -227,7 +232,7 @@ export const proxyMiddleware = async (req, res, next) => {
     const HOP_BY_HOP = new Set([
       'host', 'connection', 'content-length', 'keep-alive',
       'proxy-authenticate', 'proxy-authorization', 'te',
-      'trailer', 'transfer-encoding', 'upgrade'
+      'trailer', 'transfer-encoding', 'upgrade', 'authorization'
     ]);
 
     const forwardedHeaders = {};
@@ -235,6 +240,13 @@ export const proxyMiddleware = async (req, res, next) => {
       if (!HOP_BY_HOP.has(key.toLowerCase())) {
         forwardedHeaders[key] = value;
       }
+    }
+
+    // Inject user context headers if authenticated
+    if (req.user) {
+      if (req.user.userId) forwardedHeaders['x-user-id'] = req.user.userId;
+      if (req.user.email) forwardedHeaders['x-user-email'] = req.user.email;
+      if (req.user.role) forwardedHeaders['x-user-role'] = req.user.role;
     }
 
     // Build the fetch options — the outgoing request to the microservice
@@ -271,7 +283,8 @@ export const proxyMiddleware = async (req, res, next) => {
       targetUrl:      finalTargetUrl,
       responseStatus,
       executionTime,
-      isLoadBalanced
+      isLoadBalanced,
+      user: req.user
     });
 
     // ------------------------------------------------------------------
@@ -302,7 +315,8 @@ export const proxyMiddleware = async (req, res, next) => {
       targetUrl:      finalTargetUrl,
       responseStatus: `503 Service Unavailable — ${error.message}`,
       executionTime,
-      isLoadBalanced
+      isLoadBalanced,
+      user: req.user
     });
 
     res.status(503).json({

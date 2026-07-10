@@ -508,8 +508,57 @@ PRODUCT_SERVICE_URL=http://localhost:5003
 |-------|---------|--------|
 | 1 | Monorepo & Services | ✅ Complete |
 | 2A | Reverse Proxy (Express + native Fetch) | ✅ Complete |
-| **2B** | **Round Robin Load Balancing (manual JS)** | **✅ Complete** |
-| 3 | JWT Authentication | 🔜 Planned |
+| 2B | Round Robin Load Balancing (manual JS) | ✅ Complete |
+| **3** | **Centralized JWT Authentication** | **✅ Complete** |
 | 4 | Rate Limiting | 🔜 Planned |
 | 5 | Redis Caching | 🔜 Planned |
 | 6 | Docker | 🔜 Planned |
+
+---
+
+## Phase 3: Centralized JWT Authentication
+
+### 1. Why Authenticate at the API Gateway?
+
+In a microservices architecture, implementing authentication in every single service leads to duplicated code, inconsistent security rules, and tight coupling between services. 
+
+By **centralizing authentication at the API Gateway**, we achieve:
+- **Single Point of Entry:** All requests are authenticated before they ever reach a downstream microservice.
+- **Simplified Microservices:** Downstream services (like User Service and Product Service) do not need to implement JWT validation, decode tokens, or manage secrets. They can focus purely on business logic.
+
+### 2. The JWT Request Flow
+
+1. **Login:** The client sends `POST /auth/login` to the Gateway. The Gateway forwards this to the Auth Service, which verifies credentials and generates a JWT.
+2. **Protected Request:** The client sends a request (e.g., `GET /users`) with the JWT in the `Authorization: Bearer <token>` header.
+3. **Gateway Verification:** The Gateway's `authMiddleware` intercepts the request, verifies the JWT signature using a shared secret (`JWT_SECRET`), and decodes the user payload.
+4. **Header Stripping & Injection:** The Gateway removes the `Authorization` header and injects `x-user-id`, `x-user-email`, and `x-user-role` headers containing the decoded data.
+5. **Forwarding:** The Gateway forwards the request to the target microservice.
+
+### 3. Public vs. Protected Routes
+
+The Gateway enforces a strict "deny-by-default" policy. Every route requires a valid JWT, **except** for a predefined list of public routes:
+- `POST /auth/login`
+- `POST /auth/register`
+- `GET /auth/health`
+- `GET /`
+
+### 4. Why Forward x-user-* Headers Instead of the JWT?
+
+Once the Gateway validates the JWT, there is no need for downstream services to repeat the cryptographic verification. Instead, the Gateway acts as a trusted internal authority.
+
+By removing the JWT and passing plain HTTP headers (`x-user-id`, etc.):
+- Downstream services don't need the `JWT_SECRET`.
+- The network payload between internal services is smaller.
+- The JWT is never leaked into internal microservice logs.
+- Downstream services can completely trust the Gateway, simplifying their access control logic to just reading `req.headers['x-user-id']`.
+
+### 5. Advantages and Trade-offs
+
+#### ✅ Advantages
+- **Security:** The `JWT_SECRET` is only needed by the Auth Service (to sign) and the Gateway (to verify).
+- **Maintainability:** Authentication logic exists in exactly one place.
+- **Performance:** Cryptographic verification happens only once per request.
+
+#### ⚠️ Trade-offs
+- **Internal Trust Requirement:** Downstream services inherently trust any request they receive. If a bad actor gains access to the internal network, they could forge `x-user-id` headers and bypass authentication. In a production environment, this is mitigated by strict internal network rules (VPC, zero-trust overlay) or mutual TLS (mTLS) between the Gateway and microservices.
+- **Gateway Overhead:** The Gateway assumes the CPU overhead of verifying every single request.
