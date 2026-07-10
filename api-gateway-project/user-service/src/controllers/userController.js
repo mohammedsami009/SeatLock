@@ -1,3 +1,13 @@
+/**
+ * User Controller — User Service Instance #1 (port 5002)
+ *
+ * Each instance carries the same user data.
+ * The `servedBy` field reveals which instance handled the request —
+ * making round-robin rotation clearly visible in Postman / the browser.
+ */
+
+const PORT = process.env.PORT || 5002;
+
 // Dummy User Data
 const users = [
   { id: '1', name: 'John Doe', email: 'john@example.com', role: 'User' },
@@ -11,6 +21,7 @@ export const getAllUsers = async (req, res, next) => {
     res.status(200).json({
       success: true,
       count: users.length,
+      servedBy: `User Service Instance #1 (port ${PORT})`,
       data: users
     });
   } catch (error) {
@@ -33,6 +44,7 @@ export const getUserById = async (req, res, next) => {
 
     res.status(200).json({
       success: true,
+      servedBy: `User Service Instance #1 (port ${PORT})`,
       data: user
     });
   } catch (error) {
@@ -45,6 +57,9 @@ export const health = (req, res) => {
   res.status(200).json({
     status: 'UP',
     service: 'User Service',
+    instance: 1,
+    port: PORT,
+    servedBy: `User Service Instance #1 (port ${PORT})`,
     timestamp: new Date().toISOString()
   });
 };

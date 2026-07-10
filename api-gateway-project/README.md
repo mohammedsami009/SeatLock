@@ -1,6 +1,6 @@
 # API Gateway — Microservices Monorepo
 
-A production-quality, educational API Gateway project built from scratch using **Node.js**, **Express**, and **React**. This project implements a full reverse proxy without any third-party proxy libraries.
+A production-quality, educational API Gateway project built from scratch using **Node.js**, **Express**, and **React**. This project implements a full reverse proxy without any third-party proxy libraries — and now includes **manual Round Robin Load Balancing** (Phase 2B).
 
 ---
 
@@ -9,11 +9,27 @@ A production-quality, educational API Gateway project built from scratch using *
 ```
 api-gateway-project/
 ├── gateway/          → API Gateway / Reverse Proxy  (Port 5000)
+│   └── src/
+│       ├── config/           → Environment & service URLs
+│       ├── loadBalancer/
+│       │   └── roundRobin.js → Round Robin algorithm (Phase 2B)
+│       ├── proxy/
+│       │   └── proxyService.js → Reverse proxy middleware
+│       ├── middleware/       → Error handlers
+│       ├── routes/           → Gateway-level routes
+│       ├── controllers/      → Gateway controllers
+│       ├── services/         → Gateway services
+│       ├── utils/            → Helpers
+│       ├── app.js            → Express app setup
+│       └── server.js         → Server entry point
 ├── auth-service/     → Authentication microservice  (Port 5001)
-├── user-service/     → User management microservice (Port 5002)
+├── user-service/     → User Service Instance #1     (Port 5002)
+├── user-service-2/   → User Service Instance #2     (Port 5004)
+├── user-service-3/   → User Service Instance #3     (Port 5005)
 ├── product-service/  → Product catalog microservice (Port 5003)
 ├── frontend/         → React developer dashboard    (Port 3000)
 ├── package.json      → npm workspaces root
+├── .env.example      → Environment template
 └── README.md
 ```
 
@@ -34,13 +50,54 @@ npm run dev
 
 Run individual services:
 
-| Command                  | Service         | Port |
-|--------------------------|-----------------|------|
-| `npm run dev:gateway`    | Gateway         | 5000 |
-| `npm run dev:auth`       | Auth Service    | 5001 |
-| `npm run dev:user`       | User Service    | 5002 |
-| `npm run dev:product`    | Product Service | 5003 |
-| `npm run dev:frontend`   | React Frontend  | 3000 |
+| Command                  | Service                    | Port |
+|--------------------------|----------------------------|------|
+| `npm run dev:gateway`    | Gateway                    | 5000 |
+| `npm run dev:auth`       | Auth Service               | 5001 |
+| `npm run dev:user`       | User Service Instance #1   | 5002 |
+| `npm run dev:user2`      | User Service Instance #2   | 5004 |
+| `npm run dev:user3`      | User Service Instance #3   | 5005 |
+| `npm run dev:product`    | Product Service            | 5003 |
+| `npm run dev:frontend`   | React Frontend             | 3000 |
+
+---
+
+## Architecture
+
+```
+          ┌──────────────┐
+          │   Frontend   │
+          │  (React App) │
+          │  Port 3000   │
+          └──────┬───────┘
+                 │
+                 │  http://localhost:5000
+                 │
+          ┌──────▼───────┐
+          │   Gateway    │
+          │  (Express)   │
+          │  Port 5000   │
+          └──┬───┬───┬───┘
+             │   │   │
+     ┌───────┘   │   └───────┐
+     │           │           │
+     ▼           ▼           ▼
+ ┌───────┐  ┌────────────────────────────────────┐  ┌───────────┐
+ │ Auth  │  │       User Service Pool            │  │ Product   │
+ │Service│  │                                    │  │ Service   │
+ │ :5001 │  │  Instance #1  #2       #3          │  │  :5003    │
+ │       │  │   :5002     :5004    :5005         │  │           │
+ └───────┘  └────────────────────────────────────┘  └───────────┘
+                        ▲
+                        │
+                  Round Robin
+                  Load Balancer
+```
+
+- **Frontend** calls only `http://localhost:5000` — it never knows multiple User Service instances exist.
+- **Gateway** inspects the path, resolves the target service, and forwards the request.
+- **User Service** runs 3 identical instances. The gateway distributes traffic across them using Round Robin.
+- **Auth Service** and **Product Service** remain single-instance (no load balancing).
 
 ---
 
@@ -180,18 +237,236 @@ Every proxied request prints:
 
 ## Gateway Routing Rules
 
-| Client Request              | Forwards To                             |
-|-----------------------------|-----------------------------------------|
-| `POST /auth/register`       | `http://localhost:5001/register`        |
-| `POST /auth/login`          | `http://localhost:5001/login`           |
-| `GET  /auth/health`         | `http://localhost:5001/health`          |
-| `GET  /users`               | `http://localhost:5002/users`           |
-| `GET  /users/:id`           | `http://localhost:5002/users/:id`       |
-| `GET  /users/health`        | `http://localhost:5002/users/health`    |
-| `GET  /products`            | `http://localhost:5003/products`        |
-| `GET  /products/:id`        | `http://localhost:5003/products/:id`    |
-| `GET  /products/health`     | `http://localhost:5003/products/health` |
-| `GET  /`                    | Handled locally by the gateway          |
+| Client Request              | Forwards To                                               |
+|-----------------------------|-----------------------------------------------------------|
+| `POST /auth/register`       | `http://localhost:5001/register`                          |
+| `POST /auth/login`          | `http://localhost:5001/login`                             |
+| `GET  /auth/health`         | `http://localhost:5001/health`                            |
+| `GET  /users`               | `http://localhost:5002 or 5004 or 5005/users` (Round Robin) |
+| `GET  /users/:id`           | `http://localhost:5002 or 5004 or 5005/users/:id` (Round Robin) |
+| `GET  /users/health`        | `http://localhost:5002 or 5004 or 5005/users/health` (Round Robin) |
+| `GET  /products`            | `http://localhost:5003/products`                          |
+| `GET  /products/:id`        | `http://localhost:5003/products/:id`                      |
+| `GET  /products/health`     | `http://localhost:5003/products/health`                   |
+| `GET  /`                    | Handled locally by the gateway                            |
+
+---
+
+## Phase 2B: Round Robin Load Balancing
+
+### 1. What is Load Balancing?
+
+**Load Balancing** is the process of distributing incoming network traffic across multiple servers so that no single server bears too much load.
+
+### 2. Why Do We Need Multiple Service Instances?
+
+Imagine a single User Service handling 10,000 requests per second. Eventually it will:
+- Run out of memory
+- Respond slowly
+- Crash entirely
+
+By running **multiple instances** of the same service, we can:
+
+| Benefit | Explanation |
+|---------|------------|
+| **Higher throughput** | 3 servers handle 3× the traffic of one server |
+| **Fault tolerance** | If one instance crashes, the others keep serving |
+| **Horizontal scaling** | Add more instances instead of buying bigger hardware |
+| **Zero downtime deploys** | Roll instances out one at a time |
+
+A **load balancer** sits in front of the pool and decides which instance handles each request.
+
+---
+
+### 3. How Round Robin Works
+
+Round Robin is the simplest load-balancing algorithm. It works like dealing cards in a card game:
+
+```
+Targets:  [Server A, Server B, Server C]
+
+Request 1  →  Server A
+Request 2  →  Server B
+Request 3  →  Server C
+Request 4  →  Server A   ← wraps back to the start
+Request 5  →  Server B
+Request 6  →  Server C
+Request 7  →  Server A
+...
+```
+
+Every server gets an **equal share** of traffic. The algorithm cycles through the list indefinitely.
+
+#### The Algorithm (Pseudocode)
+
+```
+currentIndex = 0
+targets = [A, B, C]
+
+function getNext():
+    selected = targets[currentIndex]
+    currentIndex = (currentIndex + 1) % targets.length
+    return selected
+```
+
+The **modulo operator (`%`)** is the key — it wraps the index back to `0` after the last server.
+
+---
+
+### 4. How Our Implementation Selects the Next Server
+
+#### File Structure
+
+```
+gateway/
+  src/
+    loadBalancer/
+      roundRobin.js      ← The Round Robin algorithm (factory function)
+    config/
+      index.js           ← Service URLs (including the User Service pool)
+    proxy/
+      proxyService.js    ← Reverse proxy middleware (calls the load balancer)
+```
+
+#### Factory Function Pattern
+
+The load balancer uses a **factory function** — `createRoundRobin(targets)` — instead of a class or global variable.
+
+```javascript
+const balancer = createRoundRobin([
+  'http://localhost:5002',
+  'http://localhost:5004',
+  'http://localhost:5005',
+]);
+
+balancer.getNext();  // → { url: 'http://localhost:5002', instanceNumber: 1 }
+balancer.getNext();  // → { url: 'http://localhost:5004', instanceNumber: 2 }
+balancer.getNext();  // → { url: 'http://localhost:5005', instanceNumber: 3 }
+balancer.getNext();  // → { url: 'http://localhost:5002', instanceNumber: 1 } ← wraps
+```
+
+Benefits of the factory pattern:
+- **Encapsulation**: `currentIndex` is private inside a closure — no one can tamper with it.
+- **Reusability**: Each service can have its own independent balancer.
+- **Testability**: Easy to create a balancer with test data and assert the rotation.
+- **Extensibility**: Future algorithms (Weighted Round Robin, Least Connections) can expose the same `{ getNext, getState, reset }` interface.
+
+#### Proxy Discriminator
+
+In `proxyService.js`, the `ROUTE_TABLE` uses a **discriminator pattern**:
+
+- Routes with a `balancer` property → **multi-instance** → round robin selects the next server.
+- Routes with a `targetBase` property → **single-instance** → forwarded directly.
+
+```
+Client Request
+       ↓
+proxyMiddleware
+       ↓
+resolveTarget()
+       ↓
+┌──────────────────────────────┐
+│ Service has one instance?    │──Yes──→ Forward normally
+│ Service has multiple         │
+│ instances?                   │──Yes──→ Call Round Robin
+└──────────────────────────────┘               ↓
+                                        Get next instance
+                                               ↓
+                                        Forward request
+```
+
+#### Step-by-Step Request Flow
+
+```
+1. Client sends GET /users to http://localhost:5000
+
+2. Gateway proxyMiddleware intercepts the request
+
+3. resolveTarget('/users') is called
+   → Finds the User Service route in ROUTE_TABLE
+   → Detects it has a `balancer` (multi-instance)
+   → Calls balancer.getNext()
+
+4. Round Robin returns:
+   { url: 'http://localhost:5004', instanceNumber: 2 }
+
+5. Gateway forwards the request:
+   GET http://localhost:5004/users
+
+6. User Service Instance #2 responds with user data
+
+7. Gateway relays the response back to the client
+
+8. Terminal log shows:
+   ┌─ Incoming Request ───────────────────────────────
+   │  Method          : GET
+   │  Original URL    : /users
+   │
+   │  ⚖  Selected      : User Service #2
+   │     Instance URL  : http://localhost:5004
+   │
+   │  Forwarding     → http://localhost:5004/users
+   │  Status          : 200 OK
+   │  Time            : 42 ms
+   └──────────────────────────────────────────────────
+```
+
+---
+
+### 5. Advantages and Limitations of Round Robin
+
+#### ✅ Advantages
+
+| Advantage | Details |
+|-----------|---------|
+| **Simple** | Easy to understand, implement, and debug |
+| **Fair** | Every instance gets an exactly equal share of requests |
+| **Predictable** | The rotation order is deterministic |
+| **No state needed** | Only a single integer counter — no databases or shared storage |
+| **Fast** | O(1) per request — zero overhead |
+
+#### ⚠️ Limitations
+
+| Limitation | Details |
+|------------|---------|
+| **Ignores server load** | A busy server and an idle server get the same traffic |
+| **Ignores response time** | Slow instances aren't skipped or deprioritized |
+| **No health checks** | If one instance crashes, requests still rotate to it (503 errors) |
+| **Unequal work** | If requests have very different processing times, some servers will be overloaded |
+| **Stateless** | Session affinity (sticky sessions) is not supported |
+
+#### When to use Round Robin
+
+- ✅ All instances have **equal capacity** (same CPU, same memory)
+- ✅ Requests are **roughly equal** in processing cost
+- ✅ You want the **simplest possible** load balancing
+- ❌ NOT suitable when instances have different hardware specs (use Weighted Round Robin)
+- ❌ NOT suitable when you need session stickiness (use IP Hash or Cookie-based routing)
+
+---
+
+## Testing Round Robin
+
+Send 6 consecutive GET requests:
+
+```bash
+curl http://localhost:5000/users
+curl http://localhost:5000/users
+curl http://localhost:5000/users
+curl http://localhost:5000/users
+curl http://localhost:5000/users
+curl http://localhost:5000/users
+```
+
+Watch the gateway terminal — you'll see the rotation:
+1. → User Service #1 (port 5002)
+2. → User Service #2 (port 5004)
+3. → User Service #3 (port 5005)
+4. → User Service #1 (port 5002) ← wraps
+5. → User Service #2 (port 5004)
+6. → User Service #3 (port 5005)
+
+Each response also includes a `servedBy` field confirming which instance handled it.
 
 ---
 
@@ -204,20 +479,37 @@ Each service uses a `.env` file for port configuration.
 PORT=5000
 NODE_ENV=development
 AUTH_SERVICE_URL=http://localhost:5001
-USER_SERVICE_URL=http://localhost:5002
+
+# User Service — Round Robin pool (Phase 2B)
+USER_SERVICE_URL_1=http://localhost:5002
+USER_SERVICE_URL_2=http://localhost:5004
+USER_SERVICE_URL_3=http://localhost:5005
+
 PRODUCT_SERVICE_URL=http://localhost:5003
 ```
 
 ---
 
+## Port Map
+
+| Service | Port(s) | Instances |
+|---------|---------|-----------|
+| Gateway | 5000 | 1 |
+| Auth Service | 5001 | 1 |
+| User Service | 5002, 5004, 5005 | 3 (Round Robin) |
+| Product Service | 5003 | 1 |
+| Frontend (Vite) | 3000 | 1 |
+
+---
+
 ## Phases Roadmap
 
-| Phase | Feature              | Status      |
-|-------|----------------------|-------------|
-| 1     | Monorepo & Services  | ✅ Complete |
-| 2     | Reverse Proxy        | ✅ Complete |
-| 3     | JWT Authentication   | 🔜 Planned  |
-| 4     | Rate Limiting        | 🔜 Planned  |
-| 5     | Redis Caching        | 🔜 Planned  |
-| 6     | Docker               | 🔜 Planned  |
-| 7     | Load Balancing       | 🔜 Planned  |
+| Phase | Feature | Status |
+|-------|---------|--------|
+| 1 | Monorepo & Services | ✅ Complete |
+| 2A | Reverse Proxy (Express + native Fetch) | ✅ Complete |
+| **2B** | **Round Robin Load Balancing (manual JS)** | **✅ Complete** |
+| 3 | JWT Authentication | 🔜 Planned |
+| 4 | Rate Limiting | 🔜 Planned |
+| 5 | Redis Caching | 🔜 Planned |
+| 6 | Docker | 🔜 Planned |

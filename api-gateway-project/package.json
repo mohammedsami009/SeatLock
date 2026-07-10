@@ -7,6 +7,8 @@
     "gateway",
     "auth-service",
     "user-service",
+    "user-service-2",
+    "user-service-3",
     "product-service",
     "frontend"
   ],
@@ -14,9 +16,11 @@
     "dev:gateway": "npm run dev --workspace=gateway",
     "dev:auth": "npm run dev --workspace=auth-service",
     "dev:user": "npm run dev --workspace=user-service",
+    "dev:user2": "npm run dev --workspace=user-service-2",
+    "dev:user3": "npm run dev --workspace=user-service-3",
     "dev:product": "npm run dev --workspace=product-service",
     "dev:frontend": "npm run dev --workspace=frontend",
-    "dev": "concurrently \"npm run dev:gateway\" \"npm run dev:auth\" \"npm run dev:user\" \"npm run dev:product\" \"npm run dev:frontend\""
+    "dev": "concurrently \"npm run dev:gateway\" \"npm run dev:auth\" \"npm run dev:user\" \"npm run dev:user2\" \"npm run dev:user3\" \"npm run dev:product\" \"npm run dev:frontend\""
   },
   "devDependencies": {
     "concurrently": "^8.2.2"
