@@ -512,7 +512,7 @@ PRODUCT_SERVICE_URL=http://localhost:5003
 | **3** | **Centralized JWT Authentication** | **✅ Complete** |
 | 4 | Rate Limiting | 🔜 Planned |
 | 5 | Redis Caching | 🔜 Planned |
-| 6 | Docker | 🔜 Planned |
+| 6 | Docker | ✅ Complete |
 
 ---
 
@@ -562,3 +562,82 @@ By removing the JWT and passing plain HTTP headers (`x-user-id`, etc.):
 #### ⚠️ Trade-offs
 - **Internal Trust Requirement:** Downstream services inherently trust any request they receive. If a bad actor gains access to the internal network, they could forge `x-user-id` headers and bypass authentication. In a production environment, this is mitigated by strict internal network rules (VPC, zero-trust overlay) or mutual TLS (mTLS) between the Gateway and microservices.
 - **Gateway Overhead:** The Gateway assumes the CPU overhead of verifying every single request.
+
+---
+
+## Phase 6: Dockerization
+
+### 1. What is Docker?
+Docker is a tool that packages an application and its dependencies into a standardized unit called a **container**. Containers run exactly the same way regardless of the machine they are running on, eliminating the "it works on my machine" problem.
+
+### 2. What is Docker Compose?
+Docker Compose is a tool for defining and running multi-container Docker applications. Instead of running `docker run` for each service manually, you define the entire stack (Gateway, Frontend, User Services, etc.) in a single `docker-compose.yml` file and start them all with one command.
+
+### 3. Difference between Images and Containers
+- **Image:** A read-only template containing the application code, runtime (Node.js), libraries, and environment variables. It's like a blueprint or a class in OOP.
+- **Container:** A running instance of an image. You can run multiple containers from the same image (like our 3 User Service instances!).
+
+### 4. Why containers are useful
+- **Isolation:** Each service has its own environment and dependencies.
+- **Consistency:** Dev, testing, and production environments are identical.
+- **Scalability:** Easily spin up new instances of a service.
+- **Ease of Setup:** New developers only need to run `docker compose up` instead of installing Node.js, setting up databases, etc.
+
+### 5. Why `localhost` doesn't work inside Docker
+Inside a Docker container, `localhost` refers to the container itself, not your host machine. If the Gateway container tries to reach `http://localhost:5001`, it's looking inside its own container, where Auth Service is not running. 
+To fix this, Docker provides internal networking where services communicate using their **container names** (e.g., `http://auth-service:5001`).
+
+### 6. Docker Networking
+We created a custom bridge network called `api-gateway-network`. All our services are attached to this network, allowing them to resolve each other's IP addresses automatically via DNS using their service names.
+
+### 7. Docker Volumes
+We use **bind mounts** for development. A bind mount links a folder on your host machine (like `./gateway`) to a folder inside the container (`/app`). 
+When you edit a file on your computer, the change instantly reflects inside the container, triggering `nodemon` or `vite` to restart the server. We also use an anonymous volume for `/app/node_modules` to prevent conflicts between your host's node modules and the container's linux-based modules.
+
+### 8. Docker Health Checks
+A health check is a command Docker runs periodically to verify if the container is actually working, not just whether the process is running. We use `wget` to ping the root `/` endpoint of each service. If it fails, Docker marks the container as `unhealthy`.
+
+### 9. How services communicate
+Instead of mapping Gateway to `http://localhost:5001`, we pass environment variables in `docker-compose.yml` like `AUTH_SERVICE_URL=http://auth-service:5001`. The Gateway uses this URL. Docker's internal DNS routes `auth-service` to the correct container IP.
+
+### 10. Build
+To build the images for all services:
+```bash
+docker compose build
+```
+
+### 11. Run
+To build and start all services in the background (detached mode):
+```bash
+docker compose up --build -d
+```
+
+### 12. Stop
+To stop and remove the containers, networks, and volumes:
+```bash
+docker compose down
+```
+
+### 13. View Logs
+View logs for all services:
+```bash
+docker compose logs -f
+```
+View logs for a specific service:
+```bash
+docker compose logs -f gateway
+docker compose logs -f user-service-1
+```
+
+### 14. Rebuild containers
+If you add a new npm package, you need to rebuild the image:
+```bash
+docker compose up --build -d
+```
+
+### 15. Common Docker commands
+- `docker ps` - List running containers
+- `docker exec -it <container_name> sh` - Open a shell inside a container
+- `docker images` - List all downloaded/built images
+- `docker system prune` - Remove unused data (useful for freeing up disk space)
+
