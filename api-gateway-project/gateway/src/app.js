@@ -5,6 +5,8 @@ import gatewayRoutes from './routes/gatewayRoutes.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
 import { authMiddleware } from './middleware/authMiddleware.js';
+import { rateLimiter } from './middleware/rateLimiter.js';
+import { cacheMiddleware } from './middleware/cacheMiddleware.js';
 
 const app = express();
 
@@ -12,10 +14,16 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-// JWT Authentication Middleware
+// Phase 4 — Centralized Rate Limiting
+app.use(rateLimiter);
+
+// Phase 3 — JWT Authentication Middleware
 app.use(authMiddleware);
 
-// Custom Reverse Proxy Middleware
+// Phase 5 — Redis Caching (only cacheable GETs; invalidation on writes)
+app.use(cacheMiddleware);
+
+// Phase 2 — Custom Reverse Proxy Middleware
 app.use(proxyMiddleware);
 
 // Routes

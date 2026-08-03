@@ -1,6 +1,6 @@
 # API Gateway — Microservices Monorepo
 
-A production-quality, educational API Gateway project built from scratch using **Node.js**, **Express**, and **React**. This project implements a full reverse proxy without any third-party proxy libraries — and now includes **manual Round Robin Load Balancing** (Phase 2B).
+A production-quality, educational API Gateway project built from scratch using **Node.js**, **Express**, and **React**. This project implements a full reverse proxy without any third-party proxy libraries — and now includes **manual Round Robin Load Balancing** (Phase 2B), **centralized Rate Limiting** (Phase 4), and **Redis Caching** (Phase 5).
 
 ---
 
@@ -15,10 +15,14 @@ api-gateway-project/
 │       │   └── roundRobin.js → Round Robin algorithm (Phase 2B)
 │       ├── proxy/
 │       │   └── proxyService.js → Reverse proxy middleware
-│       ├── middleware/       → Error handlers
+│       ├── middleware/
+│       │   ├── authMiddleware.js → JWT authentication (Phase 3)
+│       │   ├── rateLimiter.js    → Centralized rate limiting (Phase 4)
+│       │   └── cacheMiddleware.js → Redis GET caching (Phase 5)
 │       ├── routes/           → Gateway-level routes
 │       ├── controllers/      → Gateway controllers
-│       ├── services/         → Gateway services
+│       ├── services/
+│       │   └── redisClient.js → Redis client w/ graceful fallback (Phase 5)
 │       ├── utils/            → Helpers
 │       ├── app.js            → Express app setup
 │       └── server.js         → Server entry point
@@ -28,6 +32,7 @@ api-gateway-project/
 ├── user-service-3/   → User Service Instance #3     (Port 5005)
 ├── product-service/  → Product catalog microservice (Port 5003)
 ├── frontend/         → React developer dashboard    (Port 3000)
+├── redis/            → Redis 7 cache container      (Port 6379, Phase 5)
 ├── package.json      → npm workspaces root
 ├── .env.example      → Environment template
 └── README.md
@@ -59,6 +64,8 @@ Run individual services:
 | `npm run dev:user3`      | User Service Instance #3   | 5005 |
 | `npm run dev:product`    | Product Service            | 5003 |
 | `npm run dev:frontend`   | React Frontend             | 3000 |
+
+> **Note:** Redis is **optional** for local dev. If a Redis server is running (e.g. `docker compose up redis`, or a local `redis-server` on `localhost:6379`), Phase 5 caching activates automatically. Without Redis the gateway degrades gracefully and serves every request — just without caching.
 
 ---
 
@@ -98,6 +105,7 @@ Run individual services:
 - **Gateway** inspects the path, resolves the target service, and forwards the request.
 - **User Service** runs 3 identical instances. The gateway distributes traffic across them using Round Robin.
 - **Auth Service** and **Product Service** remain single-instance (no load balancing).
+- **Redis** stores cached GET responses (Phase 5) so the gateway can answer repeated reads without re-contacting the microservices.
 
 ---
 
@@ -468,6 +476,8 @@ Watch the gateway terminal — you'll see the rotation:
 
 Each response also includes a `servedBy` field confirming which instance handled it.
 
+> **Phase 5 note:** since Phase 5 caches `GET /users`, repeated *identical* requests within the cache window return the cached response (always the same `servedBy`). To observe Round Robin rotation, hit `/users/health` (never cached) or append a unique query parameter, e.g. `curl "http://localhost:5000/users?t=2"`.
+
 ---
 
 ## Environment Variables
@@ -486,7 +496,18 @@ USER_SERVICE_URL_2=http://localhost:5004
 USER_SERVICE_URL_3=http://localhost:5005
 
 PRODUCT_SERVICE_URL=http://localhost:5003
+
+# Rate Limiting (Phase 4)
+RATE_LIMIT_WINDOW_MINUTES=1
+RATE_LIMIT_MAX_REQUESTS=100
+
+# Redis Caching (Phase 5)
+REDIS_ENABLED=true
+REDIS_URL=redis://localhost:6379
+REDIS_CACHE_TTL_SECONDS=60
 ```
+
+A full table of every environment variable is available in the [Rate Limiting](#phase-4-centralized-rate-limiting) and [Redis Caching](#phase-5-redis-caching) sections below.
 
 ---
 
@@ -498,6 +519,7 @@ PRODUCT_SERVICE_URL=http://localhost:5003
 | Auth Service | 5001 | 1 |
 | User Service | 5002, 5004, 5005 | 3 (Round Robin) |
 | Product Service | 5003 | 1 |
+| Redis Cache (Phase 5) | 6379 | 1 |
 | Frontend (Vite) | 3000 | 1 |
 
 ---
@@ -510,8 +532,8 @@ PRODUCT_SERVICE_URL=http://localhost:5003
 | 2A | Reverse Proxy (Express + native Fetch) | ✅ Complete |
 | 2B | Round Robin Load Balancing (manual JS) | ✅ Complete |
 | **3** | **Centralized JWT Authentication** | **✅ Complete** |
-| 4 | Rate Limiting | 🔜 Planned |
-| 5 | Redis Caching | 🔜 Planned |
+| **4** | **Rate Limiting** | **✅ Complete** |
+| **5** | **Redis Caching** | **✅ Complete** |
 | 6 | Docker | ✅ Complete |
 
 ---
@@ -562,6 +584,182 @@ By removing the JWT and passing plain HTTP headers (`x-user-id`, etc.):
 #### ⚠️ Trade-offs
 - **Internal Trust Requirement:** Downstream services inherently trust any request they receive. If a bad actor gains access to the internal network, they could forge `x-user-id` headers and bypass authentication. In a production environment, this is mitigated by strict internal network rules (VPC, zero-trust overlay) or mutual TLS (mTLS) between the Gateway and microservices.
 - **Gateway Overhead:** The Gateway assumes the CPU overhead of verifying every single request.
+
+---
+
+## Phase 4: Centralized Rate Limiting
+
+### 1. Why Rate Limit at the Gateway?
+
+Rate limiting protects your backend from being overwhelmed by a single client firing too many requests too quickly. If every microservice implemented its own limiter, you would end up with duplicated logic, inconsistent limits, and no single place to tune protection.
+
+By applying **centralized rate limiting at the gateway**, every downstream service is protected by exactly one policy, configured in exactly one place — and no downstream microservice needs to change at all.
+
+### 2. How It Works
+
+The gateway uses [`express-rate-limit`](https://www.npmjs.com/package/express-rate-limit). Each client (identified by IP address) is allowed a maximum number of requests within a rolling time window:
+
+```
+Client                     Gateway                        Microservice
+   │  GET /products            │                              │
+   │──────────────────────────▶│   within the limit?          │
+   │                           │─────────────────────────────▶│
+   │                           │                              │
+   │  (over the limit)         │                              │
+   │──────────────────────────▶│   429 Too Many Requests      │
+   │◀──────────────────────────│   (microservice never called)│
+```
+
+When a client exceeds the limit, the gateway responds immediately with HTTP **429** and a JSON error body:
+
+```json
+HTTP/1.1 429 Too Many Requests
+{
+  "success": false,
+  "message": "Too many requests, please try again later.",
+  "retryAfterSeconds": 12
+}
+```
+
+The request **never reaches a microservice** — protection is applied at the edge.
+
+### 3. Gateway Request Pipeline
+
+Phase 4 slots into the gateway's middleware pipeline **before authentication**, so even unauthenticated traffic (like login attempts) is throttled:
+
+```
+cors → express.json → rateLimiter → authMiddleware → cacheMiddleware → proxyMiddleware
+```
+
+| Layer | Phase | Responsibility |
+|-------|-------|----------------|
+| `rateLimiter`      | 4  | Enforces per-client limits, returns 429 on exceed |
+| `authMiddleware`   | 3  | Verifies JWT, injects `x-user-*` headers          |
+| `cacheMiddleware`  | 5  | Serves cached GETs, invalidates on writes         |
+| `proxyMiddleware`  | 2/2B | Resolves the target service (Round Robin) and forwards |
+
+### 4. Health Endpoints Are Exempt
+
+Health probes — `GET /` and any path ending in `/health` — are **skipped** by the limiter. The frontend's health polling and Docker healthchecks therefore keep working no matter how often they run.
+
+### 5. Configuration
+
+| Environment Variable        | Default | Description                                      |
+|-----------------------------|---------|--------------------------------------------------|
+| `RATE_LIMIT_WINDOW_MINUTES` | `1`     | Length of the time window (in minutes).          |
+| `RATE_LIMIT_MAX_REQUESTS`   | `100`   | Max requests a client may send per window.       |
+
+### 6. Testing Rate Limiting
+
+With default settings the limit is `100` requests/minute — hard to trigger manually. To observe a 429, temporarily lower the limit:
+
+```bash
+# Terminal 1 — start the gateway with a limit of 3
+RATE_LIMIT_MAX_REQUESTS=3 npm run dev:gateway
+
+# Terminal 2 — fire 6 requests; requests 4-6 return 429
+curl -X POST http://localhost:5000/auth/login -H "Content-Type: application/json" -d '{"email":"dev@example.com","password":"securepassword123"}'
+curl -X POST http://localhost:5000/auth/login -H "Content-Type: application/json" -d '{"email":"dev@example.com","password":"securepassword123"}'
+curl -X POST http://localhost:5000/auth/login -H "Content-Type: application/json" -d '{"email":"dev@example.com","password":"securepassword123"}'
+curl -X POST http://localhost:5000/auth/login -H "Content-Type: application/json" -d '{"email":"dev@example.com","password":"securepassword123"}'   # → 429
+```
+
+Health checks (`GET /auth/health`) still return `200` even while a client is rate-limited.
+
+---
+
+## Phase 5: Redis Caching
+
+### 1. Why Cache at the Gateway?
+
+Many GET endpoints return the same data over and over (product catalogs, user lists). Re-fetching that data from the microservice on every request wastes CPU and network round-trips. Redis caching stores the response after the first request, so identical follow-ups are answered **instantly by the gateway** without contacting the microservice.
+
+All caching lives **inside the gateway** — the downstream microservices are completely unaware and require zero changes.
+
+### 2. What Gets Cached
+
+| Rule | Detail |
+|------|--------|
+| Method | `GET` only |
+| Paths | `/users` and `/products` (including `/users/:id`, `/products/:id`) |
+| Status | Only successful `200` JSON responses |
+| Excluded | Health endpoints (`/health`), gateway root (`/`), all write methods |
+
+### 3. Cache Hit / Miss Flow
+
+**First request (MISS):**
+
+```
+Client               Gateway                  Redis              Microservice
+   │  GET /products     │                       │                     │
+   │───────────────────▶│                       │                     │
+   │                    │  cacheGet(key)        │  → (empty, MISS)    │
+   │                    │──────────────────────▶│                     │
+   │                    │                       │                     │
+   │                    │  forwards request                       │
+   │                    │────────────────────────────────────────▶│
+   │                    │  200 + data                            │
+   │                    │◀────────────────────────────────────────│
+   │                    │  cacheSet(key, data, TTL)               │
+   │                    │──────────────────────▶│                  │
+   │  ← 200, x-cache: MISS                     │                  │
+```
+
+**Second request (HIT) — the microservice is never called:**
+
+```
+   │  GET /products     │                       │
+   │───────────────────▶│  cacheGet(key)        │  → (HIT!)
+   │                    │──────────────────────▶│
+   │                    │◀── 200 + cached data  │
+   │  ← 200, x-cache: HIT                      │
+```
+
+Every request that participates in caching logs the outcome:
+
+```
+[Cache] MISS → GET /products
+[Cache] HIT  → GET /products
+```
+
+Responses also carry an `x-cache: HIT` / `x-cache: MISS` header for easy inspection.
+
+### 4. Configuration
+
+| Environment Variable      | Default                | Description                                      |
+|---------------------------|------------------------|--------------------------------------------------|
+| `REDIS_ENABLED`           | `true`                 | Set to `false` to disable caching entirely.      |
+| `REDIS_URL`               | `redis://localhost:6379` | Redis connection string.                      |
+| `REDIS_CACHE_TTL_SECONDS` | `60`                   | How long a cached response stays fresh (seconds).|
+
+### 5. Cache Invalidation
+
+A write to a cached service must never leave stale data behind. The gateway's `cacheMiddleware` watches for **any non-GET request** to `/users` or `/products` and, before forwarding the write, purges every cached key for that service:
+
+```
+POST /users    →  invalidate gateway:GET:/users*
+POST /products →  invalidate gateway:GET:/products*
+```
+
+**Note on the current codebase:** the existing microservices expose **no write endpoints** for `/users` or `/products` (their data is in-memory mock data), and the only existing writes (`POST /auth/register`, `POST /auth/login`) do not modify user or product data. Invalidation therefore cannot be triggered today — the safest alternative is the ready-to-fire hook described above. The moment a write endpoint is added to a cached service, it is invalidated automatically with **zero further gateway changes**.
+
+### 6. Graceful Degradation
+
+If Redis is down or unreachable, the gateway **keeps serving without crashing**:
+
+- `cacheGet` returns a miss → requests fall straight through to the proxy.
+- `cacheSet` becomes a no-op → nothing is written.
+- The client reconnects in the background → caching resumes when Redis returns.
+
+```
+[Gateway] Redis connection failed: ... — caching disabled until it reconnects
+```
+
+You can verify this by stopping Redis and confirming `GET /users` and `GET /products` still return `200`.
+
+### 7. Interaction With Round Robin
+
+`GET /users` responses are cached, so repeated identical requests within the cache window return the same `servedBy` instance. To observe Round Robin rotation, use `/users/health` (never cached) or append a unique query parameter (`/users?t=1`). See [Testing Round Robin](#testing-round-robin).
 
 ---
 
@@ -640,4 +838,25 @@ docker compose up --build -d
 - `docker exec -it <container_name> sh` - Open a shell inside a container
 - `docker images` - List all downloaded/built images
 - `docker system prune` - Remove unused data (useful for freeing up disk space)
+
+### 16. Redis Cache Container (Phase 5)
+
+Phase 5 adds a **Redis** container to the stack, attached to the same `api-gateway-network`:
+
+```yaml
+redis:
+  image: redis:7-alpine
+  container_name: redis
+  ports:
+    - "6379:6379"
+  networks:
+    - api-gateway-network
+  healthcheck:
+    test: ["CMD", "redis-cli", "ping"]
+```
+
+- The gateway connects to it via `REDIS_URL=redis://redis:6379` (Docker's internal DNS — **not** `localhost`, see §5 above).
+- A healthcheck (`redis-cli ping`) ensures Redis is healthy before the gateway starts (`depends_on ... condition: service_healthy`).
+- If Redis is ever down, the gateway still runs — caching simply pauses (see Phase 5, §6).
+
 
