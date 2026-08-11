@@ -6,7 +6,7 @@ import './App.css';
 // The frontend has NO knowledge of ports 5001, 5002, or 5003.
 // The reverse proxy inside the gateway handles routing.
 // ============================================================
-const GATEWAY_URL = 'http://localhost:5000';
+const GATEWAY_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 
 const SERVICES = [
   {
