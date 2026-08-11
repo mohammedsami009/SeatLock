@@ -859,4 +859,15 @@ redis:
 - A healthcheck (`redis-cli ping`) ensures Redis is healthy before the gateway starts (`depends_on ... condition: service_healthy`).
 - If Redis is ever down, the gateway still runs — caching simply pauses (see Phase 5, §6).
 
+---
+
+## Troubleshooting & Logged Errors
+
+### 1. Frontend Environment Variable Mismatch (`VITE_API_URL`)
+
+- **Symptom:** The React developer dashboard displays microservice statuses stuck on `"Status: Checking"` / `"offline"`, and the Interactive API Sandbox Request Endpoint defaults to a remote address (e.g., `https://gateway-service-server.onrender.com/auth/register`) instead of the local gateway.
+- **Root Cause:** `frontend/.env` contained `VITE_API_URL=https://gateway-service-server.onrender.com`. Because `frontend/src/App.jsx` evaluates `import.meta.env.VITE_API_URL` first, all API requests and health checks were sent to the remote host instead of the local API Gateway running on `http://localhost:5000`.
+- **Resolution:** Corrected `frontend/.env` to `VITE_API_URL=http://localhost:5000`. The frontend now routes all health checks and sandbox requests exclusively to the local API Gateway on port `5000` as specified by the project architecture.
+
+
 
